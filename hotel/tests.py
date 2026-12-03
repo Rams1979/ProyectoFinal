@@ -1704,4 +1704,4 @@ class VistasReporteTests(TestCase):
         for prohibido in ("telefono", "correo", "nombre", "direccion", "identificacion", "referencia", "motivo_cancelacion", "porcion_motivo,"):
             self.assertNotIn(prohibido, sql, prohibido)
         self.assertNotIn("t.observaciones,", sql)  # el texto libre solo entra como indicador, nunca su contenido
-        self.assertIn("1.50", sql)  # recargo del segundo perro tomado de la configuración
+        self.assertIn("then 1.5 else 1", sql)  # recargo del segundo perro tomado de la configuración
