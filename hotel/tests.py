@@ -1702,3 +1702,15 @@ class ReservaGrupalTests(TestCase):
         r1 = self.primera()
         self.client.cookies.clear()
         self.assertEqual(self.client.post("/reservar/27/", {**self.base, "grupo": r1.pk, "perro": "Bruno"}).status_code, 403)
+
+
+class DatosDemoAltaTests(TestCase):
+    def test_set_2_se_diferencia_y_reemplaza_al_set_1(self):
+        from django.core.management import call_command
+        from .models import Cliente
+        call_command("datos_demo", clientes=10, meses=2, verbosity=0)
+        estable = Reserva.objects.count()
+        call_command("datos_demo_alta", clientes=10, meses=2, reemplazar=True, verbosity=0)
+        self.assertEqual(Cliente.objects.count(), 10)
+        self.assertGreater(Reserva.objects.count(), estable)  # más demanda con las mismas condiciones
+        self.assertTrue(Reserva.objects.filter(estado="cancelada").exists())

@@ -43,12 +43,20 @@ def _dt(fecha, hora):
 
 
 class Command(BaseCommand):
-    help = "Crea clientes, mascotas, reservas (pasadas, en hotel y futuras), pagos y registros de cuidado ficticios."
+    help = "Set 1 de datos ficticios (operación estable): clientes, mascotas, reservas pasadas, en hotel y futuras, pagos y cuidado."
+
+    # Parámetros del escenario; datos_demo_alta.py los cambia para generar el set 2.
+    CLIENTES, MESES, SEMILLA = 60, 6, 2026
+    DEMANDA, PICO_FINDE, PICO_TEMPORADA = 2.2, 1.8, 1.5  # reservas nuevas por día, y lo que suma jueves y viernes y julio y diciembre
+    P_CANCELA, P_PAGA_SALDO = 0.09, 0.93
+    P_DOS_PERROS, P_MEDICINA, P_SIN_REGISTRO = 0.2, 0.18, 0.04
+    PESOS_CONSUMO = [80, 15, 5]  # todo, parte, nada
+    PESOS_MEDICINA = [93, 5, 2]  # administrada, rechazada, no administrada
 
     def add_arguments(self, p):
-        p.add_argument("--clientes", type=int, default=60)
-        p.add_argument("--meses", type=int, default=6, help="Meses de historia hacia atrás")
-        p.add_argument("--semilla", type=int, default=2026)
+        p.add_argument("--clientes", type=int, default=self.CLIENTES)
+        p.add_argument("--meses", type=int, default=self.MESES, help="Meses de historia hacia atrás")
+        p.add_argument("--semilla", type=int, default=self.SEMILLA)
         p.add_argument("--reemplazar", action="store_true", help="Borra antes los datos de demostración anteriores")
 
     def handle(self, *args, **o):
@@ -99,7 +107,7 @@ class Command(BaseCommand):
     def _perros(self, rnd, clientes, hoy):
         perros, usados = [], 0
         for c in clientes:
-            for _ in range(_pesos(rnd, [1, 2], [8, 2])):
+            for _ in range(_pesos(rnd, [1, 2], [1 - self.P_DOS_PERROS, self.P_DOS_PERROS])):
                 raza, pmin, pmax = rnd.choice(RAZAS)
                 peso = Decimal(str(round(rnd.uniform(pmin, pmax), 1)))
                 sexo = rnd.choice(["macho", "hembra"])
@@ -126,7 +134,7 @@ class Command(BaseCommand):
         alimento = rnd.choice(ALIMENTOS)[0]
         PlanAlimentacion.objects.create(perro=p, alimento=alimento, cantidad_toma=p.alimento_cantidad, tomas_dia=2,
                                         horarios="7:00 y 17:00", desde=hoy - timedelta(days=240), restricciones=p.alergias)
-        if rnd.random() < 0.18:
+        if rnd.random() < self.P_MEDICINA:
             m, dosis, via, horario = rnd.choice(MEDICINAS)
             Medicacion.objects.create(perro=p, medicamento=m, dosis=dosis, via=via, horario=horario, con_comida="con",
                                       desde=hoy - timedelta(days=30), origen=rnd.choice(["cliente", "hotel"]))
@@ -150,7 +158,7 @@ class Command(BaseCommand):
         inicio = hoy - timedelta(days=30 * meses)
         dia = inicio
         while dia <= hoy + timedelta(days=45):
-            base = 2.2 + (1.8 if dia.weekday() in (3, 4) else 0) + (1.5 if dia.month in (12, 7) else 0)
+            base = self.DEMANDA + (self.PICO_FINDE if dia.weekday() in (3, 4) else 0) + (self.PICO_TEMPORADA if dia.month in (12, 7) else 0)
             for _ in range(int(base) + (1 if rnd.random() < base % 1 else 0)):
                 total += self._una_reserva(rnd, perros, ocupadas, dia, hoy)
             dia += timedelta(days=1)
@@ -169,7 +177,7 @@ class Command(BaseCommand):
         # los perros pequeños suelen ir a habitaciones pequeñas: se prefiere la de menor tamaño disponible
         libres.sort(key=lambda h: (Habitacion.ORDEN[h.tamano], rnd.random()))
         h = libres[0]
-        cancelada = rnd.random() < 0.09
+        cancelada = rnd.random() < self.P_CANCELA
         if entrada + timedelta(days=0) <= hoy < salida and not cancelada:
             estado = Reserva.ACTIVA
         elif salida <= hoy:
@@ -217,7 +225,7 @@ class Command(BaseCommand):
             return
         # en hotel o cerrada: anticipo y saldo (alguna con saldo pendiente)
         self._pago(rnd, r, "pago", total * Decimal("0.3"), min(creada, hoy))
-        if estado == Reserva.CERRADA and rnd.random() < 0.93:
+        if estado == Reserva.CERRADA and rnd.random() < self.P_PAGA_SALDO:
             self._pago(rnd, r, "pago", total * Decimal("0.7"), r.salida)
         elif estado == Reserva.ACTIVA and rnd.random() < 0.4:
             self._pago(rnd, r, "pago", total * Decimal("0.7"), r.entrada)
@@ -247,18 +255,18 @@ class Command(BaseCommand):
         if momento > ahora:
             Tarea.objects.create(item=item, fecha=dia)
             return
-        if rnd.random() < 0.04:
+        if rnd.random() < self.P_SIN_REGISTRO:
             Tarea.objects.create(item=item, fecha=dia)  # se quedó sin registrar
             return
         t = Tarea(item=item, fecha=dia, hecha=True, hecha_en=momento + timedelta(minutes=rnd.randint(0, 25)))
         if item.tipo == "alimentacion":
-            consumo = _pesos(rnd, ["todo", "parte", "nada"], [80, 15, 5])
+            consumo = _pesos(rnd, ["todo", "parte", "nada"], self.PESOS_CONSUMO)
             t.consumo, t.consumo_en = consumo, t.hecha_en + timedelta(minutes=rnd.randint(30, 70))
             t.observaciones = rnd.choice(OBS_PARTE) if consumo == "parte" else rnd.choice(OBS_NADA) if consumo == "nada" else ""
             if rnd.random() < 0.05:
                 t.porcion_motivo = "Porción reducida por poco apetito"
         elif item.tipo == "medicacion":
-            res = _pesos(rnd, ["administrada", "rechazada", "no_administrada"], [93, 5, 2])
+            res = _pesos(rnd, ["administrada", "rechazada", "no_administrada"], self.PESOS_MEDICINA)
             t.resultado = res
             t.observaciones = "" if res == "administrada" else rnd.choice(OBS_MED)
         t.save()
