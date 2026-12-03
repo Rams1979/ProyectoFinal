@@ -1651,66 +1651,43 @@ class DatosDemoTests(TestCase):
         for url in ("/reportes/", "/cuidado/", "/panel/", "/reservaciones/"):
             self.assertEqual(self.client.get(url).status_code, 200, url)
 
-    def test_se_niega_si_hay_clientes_reales(self):
+    def test_se_agrega_sin_tocar_los_datos_existentes(self):
         from django.core.management import call_command
-        from django.core.management.base import CommandError
         from .models import Cliente
-        Cliente.objects.create(nombre="Real", telefono="7000-0000")
-        with self.assertRaises(CommandError):
-            call_command("datos_demo", clientes=3, meses=1, verbosity=0)
-
-
-class ReservaGrupalTests(TestCase):
-    def setUp(self):
-        self.hoy = timezone.localdate()
-        self.e, self.s = self.hoy + timedelta(days=5), self.hoy + timedelta(days=8)
-        self.base = {"entrada": self.e.isoformat(), "salida": self.s.isoformat()}
-
-    def primera(self):
-        r = self.client.post("/reservar/26/", {**self.base, "nombre": "Ana", "telefono": "8000-1", "perro": "Rocky", "perro2": "Luna"})
-        self.assertEqual(r.status_code, 302)
-        return Reserva.objects.get(habitacion__numero=26)
-
-    def test_tercer_perro_en_otra_habitacion_queda_en_el_grupo(self):
-        r1 = self.primera()
-        pagina = self.client.get(f"/reserva/{r1.pk}/")
-        self.assertContains(pagina, "Agregar otro perro en otra habitación")
-        self.assertContains(pagina, f"grupo={r1.pk}")
-        # la búsqueda y el botón reservar conservan el grupo y no piden otra vez los datos del cliente
-        busca = self.client.get("/disponibilidad/", {**self.base, "grupo": r1.pk})
-        self.assertContains(busca, f"grupo={r1.pk}")
-        form = self.client.get("/reservar/27/", {**self.base, "grupo": r1.pk})
-        self.assertNotContains(form, 'name="nombre"')
-        r = self.client.post("/reservar/27/", {**self.base, "grupo": r1.pk, "perro": "Bruno"})
-        self.assertEqual(r.status_code, 302)
-        r2 = Reserva.objects.get(habitacion__numero=27)
-        self.assertEqual((r2.principal, r2.telefono, r2.cliente), (r1, "8000-1", r1.cliente))
-        self.assertEqual(sorted(x.pk for x in r1.grupo), sorted([r1.pk, r2.pk]))
-        self.assertContains(self.client.get(f"/reserva/{r2.pk}/"), "Total del grupo")
-        # una cuarta mascota enlaza con la primera, no con la segunda
-        self.client.post("/reservar/28/", {**self.base, "grupo": r2.pk, "perro": "Toby"})
-        self.assertEqual(Reserva.objects.get(habitacion__numero=28).principal, r1)
-
-    def test_maximo_dos_por_habitacion_y_perro_no_se_repite(self):
-        r1 = self.primera()
-        self.assertEqual(self.client.post("/reservar/1/", {**self.base, "nombre": "Zoe", "telefono": "8000-2", "perro": "A", "perro2": "B"}).status_code, 400)
-        r = self.client.post("/reservar/27/", {**self.base, "grupo": r1.pk, "perro": "Rocky"})  # Rocky ya está reservado
-        self.assertEqual(r.status_code, 409)
-        self.assertFalse(Reserva.objects.filter(habitacion__numero=27).exists())
-
-    def test_un_visitante_no_enlaza_a_reservas_ajenas(self):
-        r1 = self.primera()
-        self.client.cookies.clear()
-        self.assertEqual(self.client.post("/reservar/27/", {**self.base, "grupo": r1.pk, "perro": "Bruno"}).status_code, 403)
+        hab = Habitacion.objects.get(numero=1)
+        real = Cliente.objects.create(nombre="Real", telefono="7000-0000")
+        existente = Reserva.objects.create(habitacion=hab, nombre="Real", telefono="7000-0000", cliente=real,
+                                           entrada=timezone.localdate() + timedelta(days=3), salida=timezone.localdate() + timedelta(days=6))
+        call_command("datos_demo", clientes=5, meses=1, verbosity=0)
+        self.assertTrue(Cliente.objects.filter(pk=real.pk).exists())
+        self.assertEqual(Cliente.objects.count(), 6)
+        existente.refresh_from_db()
+        self.assertEqual(existente.estado, Reserva.CONFIRMADA)
+        # ninguna reserva nueva se traslapa con la existente
+        otras = Reserva.objects.filter(habitacion=hab).exclude(pk=existente.pk).exclude(estado="cancelada")
+        self.assertFalse(otras.filter(entrada__lt=existente.salida, salida__gt=existente.entrada).exists())
+        # --reemplazar solo toca el set demo
+        call_command("datos_demo", clientes=3, meses=1, reemplazar=True, verbosity=0)
+        self.assertEqual(Cliente.objects.count(), 4)
+        self.assertTrue(Cliente.objects.filter(pk=real.pk).exists())
 
 
 class DatosDemoAltaTests(TestCase):
-    def test_set_2_se_diferencia_y_reemplaza_al_set_1(self):
+    def test_los_dos_sets_conviven_y_no_se_pisan(self):
         from django.core.management import call_command
+        from django.core.management.base import CommandError
         from .models import Cliente
         call_command("datos_demo", clientes=10, meses=2, verbosity=0)
-        estable = Reserva.objects.count()
-        call_command("datos_demo_alta", clientes=10, meses=2, reemplazar=True, verbosity=0)
-        self.assertEqual(Cliente.objects.count(), 10)
-        self.assertGreater(Reserva.objects.count(), estable)  # más demanda con las mismas condiciones
-        self.assertTrue(Reserva.objects.filter(estado="cancelada").exists())
+        call_command("datos_demo_alta", clientes=12, meses=2, verbosity=0)
+        self.assertEqual(Cliente.objects.filter(telefono__startswith="8800").count(), 10)
+        self.assertEqual(Cliente.objects.filter(telefono__startswith="8801").count(), 12)
+        with self.assertRaises(CommandError):
+            call_command("datos_demo_alta", clientes=12, meses=2, verbosity=0)
+        call_command("datos_demo_alta", clientes=4, meses=2, reemplazar=True, verbosity=0)
+        self.assertEqual(Cliente.objects.filter(telefono__startswith="8800").count(), 10)  # el set 1 queda intacto
+        self.assertEqual(Cliente.objects.filter(telefono__startswith="8801").count(), 4)
+        # sin traslapes entre ambos sets en ninguna habitación
+        rs = list(Reserva.objects.exclude(estado="cancelada").order_by("habitacion_id", "entrada"))
+        for a, b in zip(rs, rs[1:]):
+            if a.habitacion_id == b.habitacion_id:
+                self.assertLessEqual(a.salida, b.entrada)

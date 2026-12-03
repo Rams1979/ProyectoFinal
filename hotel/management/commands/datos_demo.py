@@ -1,5 +1,5 @@
-"""Genera datos ficticios y reproducibles para probar reportes y Power BI. Todo cliente de demostración tiene un teléfono
-que empieza por 8800 (ficticio), y solo eso se borra con --reemplazar."""
+"""Genera datos ficticios y reproducibles para probar reportes y Power BI. Los clientes de cada set tienen un teléfono ficticio
+con su prefijo (8800 o 8801); solo eso se borra con --reemplazar y nunca se tocan los demás datos."""
 import random
 from datetime import datetime, time, timedelta
 from decimal import Decimal
@@ -8,7 +8,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 
-from hotel.models import (Cliente, Habitacion, ItemPlan, Medicacion, NecesidadEspecial, Pago, Perro, PlanAlimentacion,
+from hotel.models import (BloqueoHabitacion, Cliente, Habitacion, ItemPlan, Medicacion, NecesidadEspecial, Pago, Perro, PlanAlimentacion,
                           Reserva, SolicitudContacto, Tarea, Vacuna)
 from hotel.views import crear_plan_base
 
@@ -47,6 +47,7 @@ class Command(BaseCommand):
 
     # Parámetros del escenario; datos_demo_alta.py los cambia para generar el set 2.
     CLIENTES, MESES, SEMILLA = 60, 6, 2026
+    PREFIJO = "8800"  # teléfono ficticio de este set; cada set usa el suyo para que convivan
     DEMANDA, PICO_FINDE, PICO_TEMPORADA = 2.2, 1.8, 1.5  # reservas nuevas por día, y lo que suma jueves y viernes y julio y diciembre
     P_CANCELA, P_PAGA_SALDO = 0.09, 0.93
     P_DOS_PERROS, P_MEDICINA, P_SIN_REGISTRO = 0.2, 0.18, 0.04
@@ -61,11 +62,10 @@ class Command(BaseCommand):
 
     def handle(self, *args, **o):
         hoy = timezone.localdate()
-        if Cliente.objects.exclude(telefono__startswith=PREFIJO).exists():
-            raise CommandError("Hay clientes que no son de demostración; no se genera nada para no mezclar datos reales.")
-        if Cliente.objects.filter(telefono__startswith=PREFIJO).exists():
+        # Se agrega a lo que ya haya: no se borra ni se modifica nada que no sea de este mismo set.
+        if Cliente.objects.filter(telefono__startswith=self.PREFIJO).exists():
             if not o["reemplazar"]:
-                raise CommandError("Ya hay datos de demostración. Use --reemplazar para regenerarlos.")
+                raise CommandError("Este set ya está cargado. Use --reemplazar para regenerar solo este set.")
             self._borrar()
         if not Habitacion.objects.exists():
             raise CommandError("No hay habitaciones; ejecute migrate primero.")
@@ -79,23 +79,23 @@ class Command(BaseCommand):
                           f"Pagos: {Pago.objects.count()}. Tareas de cuidado: {Tarea.objects.count()}.")
 
     def _borrar(self):
-        cl = Cliente.objects.filter(telefono__startswith=PREFIJO)
+        cl = Cliente.objects.filter(telefono__startswith=self.PREFIJO)
         Pago.objects.filter(reserva__cliente__in=cl).delete()
         Reserva.objects.filter(cliente__in=cl).delete()
         Perro.objects.filter(cliente__in=cl).delete()
         cl.delete()
-        SolicitudContacto.objects.filter(telefono__startswith=PREFIJO).delete()
+        SolicitudContacto.objects.filter(telefono__startswith=self.PREFIJO).delete()
 
     def _clientes(self, rnd, n, hoy):
         res = []
         for i in range(n):
             nombre = f"{rnd.choice(NOMBRES)} {rnd.choice(APELLIDOS)} {rnd.choice(APELLIDOS)}"
-            tel = f"{PREFIJO}-{i + 1:04d}"
+            tel = f"{self.PREFIJO}-{i + 1:04d}"
             c = Cliente.objects.create(
                 nombre=nombre, telefono=tel, whatsapp=tel, correo=f"cliente{i + 1}@ejemplo.test",
                 canal_preferido=_pesos(rnd, ["whatsapp", "correo", "ambos"], [6, 1, 3]),
                 como_nos_conocio=rnd.choice(ORIGENES), emergencia_nombre=f"{rnd.choice(NOMBRES)} {rnd.choice(APELLIDOS)}",
-                emergencia_parentesco=rnd.choice(["Pareja", "Hermano", "Madre", "Amigo"]), emergencia_telefono=f"{PREFIJO}-9{i:03d}",
+                emergencia_parentesco=rnd.choice(["Pareja", "Hermano", "Madre", "Amigo"]), emergencia_telefono=f"{self.PREFIJO}-9{i:03d}",
                 vet_autoriza=rnd.random() < 0.7, vet_monto_max=Decimal(rnd.choice([100, 150, 200, 300])),
                 acepta_terminos_en=hoy - timedelta(days=rnd.randint(10, 200)), acepta_datos_en=hoy - timedelta(days=rnd.randint(10, 200)),
                 acepta_fotos_en=hoy - timedelta(days=30) if rnd.random() < 0.6 else None,
@@ -154,7 +154,12 @@ class Command(BaseCommand):
         return _pesos(rnd, [1, 2, 3, 4, 5, 7, 10, 14], [8, 20, 24, 14, 10, 12, 5, 2]) + (1 if fecha.month in (12, 7) else 0)
 
     def _reservas(self, rnd, perros, hoy, meses):
-        ocupadas, total = {}, 0
+        total = 0
+        ocupadas = {}  # lo ya ocupado en la base (reservas y bloqueos existentes) para no traslapar nada
+        for r in Reserva.objects.exclude(estado=Reserva.CANCELADA):
+            ocupadas.setdefault(r.habitacion_id, []).append((r.entrada, r.salida))
+        for b in BloqueoHabitacion.objects.all():
+            ocupadas.setdefault(b.habitacion_id, []).append((b.desde, b.hasta + timedelta(days=1)))
         inicio = hoy - timedelta(days=30 * meses)
         dia = inicio
         while dia <= hoy + timedelta(days=45):
@@ -273,7 +278,7 @@ class Command(BaseCommand):
 
     def _solicitudes(self, rnd, hoy):
         for i in range(8):
-            s = SolicitudContacto.objects.create(nombre=f"{rnd.choice(NOMBRES)} {rnd.choice(APELLIDOS)}", telefono=f"{PREFIJO}-7{i:03d}",
+            s = SolicitudContacto.objects.create(nombre=f"{rnd.choice(NOMBRES)} {rnd.choice(APELLIDOS)}", telefono=f"{self.PREFIJO}-7{i:03d}",
                                                  motivo=rnd.choice(["Quiere reservar y no encontró fechas", "Consulta por perro grande",
                                                                     "Pregunta por precios del baño", "Consulta por medicación"]))
             SolicitudContacto.objects.filter(pk=s.pk).update(creada=_dt(hoy - timedelta(days=rnd.randint(0, 40)), time(15, 0)))
