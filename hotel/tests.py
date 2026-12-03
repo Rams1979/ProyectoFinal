@@ -1691,3 +1691,17 @@ class DatosDemoAltaTests(TestCase):
         for a, b in zip(rs, rs[1:]):
             if a.habitacion_id == b.habitacion_id:
                 self.assertLessEqual(a.salida, b.entrada)
+
+
+class VistasReporteTests(TestCase):
+    def test_exige_postgresql_y_las_vistas_no_exponen_datos_personales(self):
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        from .vistas_reporte import vistas
+        with self.assertRaises(CommandError):
+            call_command("crear_vistas_reporte", sin_usuario=True, verbosity=0)  # las pruebas corren en SQLite
+        sql = " ".join(s for _, s in vistas()).lower()
+        for prohibido in ("telefono", "correo", "nombre", "direccion", "identificacion", "referencia", "motivo_cancelacion", "porcion_motivo,"):
+            self.assertNotIn(prohibido, sql, prohibido)
+        self.assertNotIn("t.observaciones,", sql)  # el texto libre solo entra como indicador, nunca su contenido
+        self.assertIn("1.50", sql)  # recargo del segundo perro tomado de la configuración
