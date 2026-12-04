@@ -1705,3 +1705,20 @@ class VistasReporteTests(TestCase):
             self.assertNotIn(prohibido, sql, prohibido)
         self.assertNotIn("t.observaciones,", sql)  # el texto libre solo entra como indicador, nunca su contenido
         self.assertIn("then 1.5 else 1", sql)  # recargo del segundo perro tomado de la configuración
+
+
+class DatosDemoPrototipoTests(TestCase):
+    def test_set_3_deja_llegadas_de_hoy_para_el_check_in_y_convive_con_los_otros(self):
+        from django.core.management import call_command
+        from .models import Cliente
+        call_command("datos_demo", clientes=6, meses=1, verbosity=0)
+        call_command("datos_demo_prototipo", clientes=20, meses=1, verbosity=0)
+        self.assertEqual(Cliente.objects.filter(telefono__startswith="8802").count(), 20)
+        self.assertEqual(Cliente.objects.filter(telefono__startswith="8800").count(), 6)
+        hoy = timezone.localdate()
+        self.assertTrue(Reserva.objects.filter(estado=Reserva.ACTIVA).exists())
+        self.assertFalse(Reserva.objects.filter(entrada=hoy, estado=Reserva.ACTIVA, cliente__telefono__startswith="8802").exists())
+        rs = list(Reserva.objects.exclude(estado="cancelada").order_by("habitacion_id", "entrada"))
+        for a, b in zip(rs, rs[1:]):
+            if a.habitacion_id == b.habitacion_id:
+                self.assertLessEqual(a.salida, b.entrada)

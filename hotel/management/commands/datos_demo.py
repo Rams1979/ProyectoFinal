@@ -53,6 +53,7 @@ class Command(BaseCommand):
     P_DOS_PERROS, P_MEDICINA, P_SIN_REGISTRO = 0.2, 0.18, 0.04
     PESOS_CONSUMO = [80, 15, 5]  # todo, parte, nada
     PESOS_MEDICINA = [93, 5, 2]  # administrada, rechazada, no administrada
+    LLEGADAS_HOY_SIN_CHECKIN = False  # True: las reservas que entran hoy quedan confirmadas, para mostrar el check-in
 
     def add_arguments(self, p):
         p.add_argument("--clientes", type=int, default=self.CLIENTES)
@@ -167,6 +168,13 @@ class Command(BaseCommand):
             for _ in range(int(base) + (1 if rnd.random() < base % 1 else 0)):
                 total += self._una_reserva(rnd, perros, ocupadas, dia, hoy)
             dia += timedelta(days=1)
+        if self.LLEGADAS_HOY_SIN_CHECKIN:  # para la demostración: al menos 4 llegadas hoy y mañana, listas para el check-in
+            for dia_llegada in (hoy, hoy + timedelta(days=1)):
+                hechas, intentos = 0, 0
+                while hechas < 4 and intentos < 60:
+                    hechas += self._una_reserva(rnd, perros, ocupadas, dia_llegada, hoy)
+                    intentos += 1
+                total += hechas
         return total
 
     def _una_reserva(self, rnd, perros, ocupadas, entrada, hoy):
@@ -183,8 +191,8 @@ class Command(BaseCommand):
         libres.sort(key=lambda h: (Habitacion.ORDEN[h.tamano], rnd.random()))
         h = libres[0]
         cancelada = rnd.random() < self.P_CANCELA
-        if entrada + timedelta(days=0) <= hoy < salida and not cancelada:
-            estado = Reserva.ACTIVA
+        if entrada <= hoy < salida and not cancelada:
+            estado = Reserva.CONFIRMADA if (self.LLEGADAS_HOY_SIN_CHECKIN and entrada == hoy) else Reserva.ACTIVA
         elif salida <= hoy:
             estado = Reserva.CANCELADA if cancelada else Reserva.CERRADA
         else:
